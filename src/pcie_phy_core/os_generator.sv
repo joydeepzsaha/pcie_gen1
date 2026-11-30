@@ -13,8 +13,9 @@
 // Interfaces
 //   Request    gen_os_ctrl_i: valid starts an Ordered Set; gen_ts1, gen_ts2,
 //              gen_idle and gen_eios select the K mask. ordered_set_i: the
-//              Symbols, one Ordered Set per lane. send_ltssm_os_i: high ends
-//              the repetition.
+//              Symbols, one Ordered Set per lane. Both are latched on the
+//              same clock, in ST_IDLE. send_ltssm_os_i: high ends the
+//              repetition.
 //   Done       os_sent_o: one cycle, combinational, as the last beat of each
 //              Ordered Set is accepted.
 //   SKP timer  link_up_i: skp_cnt counts while it or skp_armed is high.
@@ -209,7 +210,11 @@ module os_generator
           D.special_k[i][0] = '1;
         end
         D.axis_pkt_cnt = '0;
-        if ((gen_os_ctrl_i.gen_ts1 || gen_os_ctrl_i.gen_ts2)) begin
+        // The K mask comes from the request ST_IDLE latched (Q.gen_os_ctrl),
+        // the one whose Symbols ST_SEND sends, not from the live
+        // gen_os_ctrl_i: the LTSSM can change its request between the two
+        // clocks, and a Logical Idle block must not take a TS1's mask.
+        if ((Q.gen_os_ctrl.gen_ts1 || Q.gen_os_ctrl.gen_ts2)) begin
           for (int i = 0; i < MAX_NUM_LANES; i++) begin
             // Symbol 1, the Link Number, and Symbol 2, the Lane Number, are K
             // exactly where this lane's own value is PAD (K23.7) (PCIe Base
@@ -227,12 +232,12 @@ module os_generator
         end
 
         // Logical Idle is data Symbol 00h only (PCIe Base Spec r2.1, §4.2.2).
-        if (gen_os_ctrl_i.gen_idle) begin
+        if (Q.gen_os_ctrl.gen_idle) begin
           D.special_k = '0;
         end
 
         // An EIOS is COM and three IDL, all K (PCIe Base Spec r2.1, §4.2.4.2).
-        if (gen_os_ctrl_i.gen_eios) begin
+        if (Q.gen_os_ctrl.gen_eios) begin
           D.special_k = '1;
         end
         D.state = ST_SEND;

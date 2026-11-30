@@ -69,6 +69,10 @@ filesets:
     files:
       - test_lr1_c3.py : {file_type : user, copyto : .}
 
+  cocotb_f1:
+    files:
+      - test_lr1_f1.py : {file_type : user, copyto : .}
+
   cocotb_kat:
     files:
       - test_lr1_kat.py               : {file_type : user, copyto : .}
@@ -136,4 +140,19 @@ targets:
         - waiver.vlt
     filesets : [rtl, bench_rc_top, farend, farend_b, cocotb_conform, cocotb_inject, cocotb_c3]
     parameters : [MAX_PAYLOAD_BYTES=256]
+    toplevel : [tb_lr1_rc_top]
+
+  # FL's F1: Recovery directed across the clock between os_generator's
+  # ST_IDLE latch and ST_BUILD, after a SKP Ordered Set. A target of its own,
+  # so no existing target's file list moves.
+  verilate_lr1_f1:
+    flow: sim
+    flow_options:
+      tool : verilator
+      cocotb_module : test_lr1_f1
+      timescale: 1ns/1ps
+      verilator_options:
+        - --timing
+        - waiver.vlt
+    filesets : [rtl, bench_rc_top, farend, farend_b, cocotb_conform, cocotb_inject, cocotb_f1]
     toplevel : [tb_lr1_rc_top]
