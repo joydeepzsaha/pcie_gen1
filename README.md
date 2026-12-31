@@ -1,80 +1,145 @@
 # pcie_gen1
 
-A PCI Express Gen1 (2.5 GT/s) **Root Complex and Endpoint** in synthesizable SystemVerilog, built
-in soft logic down to the PIPE. No module instantiates an AMD integrated block for PCI Express: the
-Transaction Layer, Data Link Layer, LTSSM and logical Physical Layer are all in this repository.
+A PCI Express Gen1 (2.5 GT/s) **Root Complex and Endpoint** in synthesizable SystemVerilog, built in
+soft logic from the Transaction Layer down to the PIPE interface. It uses no AMD integrated block for
+PCI Express: the Transaction Layer, Data Link Layer, LTSSM and logical Physical Layer are all in this
+repository.
 
-On the Xilinx ZCU102 the Root Complex reaches a GTH transceiver through the AMD PCI Express PHY IP
-(PG239), which supplies 8b/10b coding, the receive elastic buffer and the transceiver itself.
+| | What | Result |
+|---|---|---|
+| **Simulation** | 119 Verilator / cocotb targets, 737 tests | 0 failed; 16 are `expect_fail` tests that record known gaps |
+| **Hardware, fabric link** | Root Complex and Endpoint joined inside the FPGA on a ZCU102, 125 MHz | Trains to L0, initializes flow control and enumerates; 100 of 100 resets clean |
+| **Hardware, transceiver only** | AMD IBERT test of the GTH lane at 2.5 Gb/s, without this repository's RTL | 0 errors in 9.0 × 10¹² bits |
+| **Hardware, Root Complex through the GTH** | | Not yet run |
+| **Hardware, external PCIe device** | | Not yet run |
 
 Developed at the Silicon Systems Research Lab, University of Washington.
 
-## Highlights
-
-- **Complete protocol stack.** Transaction Layer, Data Link Layer, LTSSM and logical PHY, shared
-  by the Root Complex and the Endpoint.
-- **Enumeration engine.** The Root Complex scans the bus, assigns bus numbers behind a bridge and
-  sizes and programs memory BARs without host software.
-- **Standard host interface.** The Root Complex's requester and completer traffic use PG213-style
-  RQ / RC / CQ / CC AXI4-Stream interfaces, with width converters.
-- **Data Link Layer reliability.** LCRC, sequence numbers, Ack/Nak, a replay buffer and replay
-  timer, flow-control initialization and updates, and link recovery when replay is exhausted.
-- **Transaction Layer bookkeeping.** Tag allocation, Completion matching by Tag and Requester ID,
-  Completion Timeout, and credit-gated transmission.
-- **Verified against the specification.** 117 simulation targets and 731 tests, most of them
-  checked against the PCI Express Base Specification, Revision 2.1.
-- **Placed and routed for the real part.** The full board design is placed and routed on the
-  ZCU102's `xczu9eg-ffvb1156-2-e` and meets timing at the 125 MHz PIPE clock.
-
 ## Architecture
 
-```
-        Host logic: RQ / RC / CQ / CC interfaces (PG213-style, AXI4-Stream)
-                                    |
-        +---------------------------+----------------------------+
-        |  Enumeration engine     pcie_enum_top                  |
-        |  Transaction Layer      tlp_layer                      |
-        |  Data Link Layer        pcie_datalink_layer            |
-        |  LTSSM                  pcie_ltssm_downstream          |
-        |  Logical PHY            phy_transmit, phy_receive      |
-        +---------------------------+----------------------------+
-                                    |  PIPE: 16 data bits, 2 K flags
-        AMD PCI Express PHY IP (PG239): 8b/10b, elastic buffer
-                                    |
-                      GTH transceiver, one lane, 2.5 GT/s
+The Root Complex and the Endpoint share one Transaction Layer, one Data Link Layer, one LTSSM and one
+logical PHY. The Root Complex has two board designs: one reaches a GTH transceiver, the other is
+joined to the Endpoint in fabric.
+
+```mermaid
+flowchart TB
+    HOST["Host logic"]
+
+    subgraph RC["Root Complex: pcie_rc_top"]
+        ENUM["Enumeration engine"]
+        TL["Transaction Layer"]
+        DLL["Data Link Layer"]
+        PHY["LTSSM and logical PHY"]
+        ENUM <--> TL
+        TL <--> DLL
+        DLL <--> PHY
+    end
+
+    PG239["AMD PHY IP, PG239<br/>8b/10b, elastic buffer"]
+    GTH["GTH transceiver<br/>one lane, 2.5 GT/s"]
+    LINK["Fabric link<br/>8b/10b"]
+    EP["Endpoint<br/>pcie_endpoint_top"]
+
+    HOST <-->|"RQ / RC / CQ / CC"| TL
+    PHY <-->|"PIPE, in pcie_rc_gth_zcu102"| PG239
+    PHY <-->|"PIPE, in pcie_fl_zcu102"| LINK
+    PG239 <--> GTH
+    LINK <--> EP
 ```
 
-The Endpoint (`pcie_endpoint_top`) uses the same Transaction Layer and Data Link Layer. Its
-parameter `INTEGRATED_GEN1_PHY` adds the same LTSSM and a Gen1 logical PHY with an 8b/10b encoder
-and decoder below the Data Link Layer.
+- **Enumeration engine.** Scans the bus, assigns bus numbers behind a bridge, and sizes and programs
+  memory BARs without host software.
+- **Host interface.** Requester and completer traffic use PG213-style RQ / RC / CQ / CC AXI4-Stream
+  interfaces, with width converters.
+- **Transaction Layer.** Tag allocation, Completion matching by Tag and Requester ID, Completion
+  Timeout, and credit-gated transmission.
+- **Data Link Layer.** LCRC, sequence numbers, Ack / Nak, replay buffer and timer, flow-control
+  initialization and updates, and link recovery when replay is exhausted.
+- **Endpoint.** `pcie_endpoint_top` adds the LTSSM and a Gen1 logical PHY with 8b/10b coding when its
+  parameter `INTEGRATED_GEN1_PHY` is 1.
 
 ## Status
 
-| Item | Result |
+### Hardware
+
+**Fabric link, ZCU102.** The Root Complex and the Endpoint run in one FPGA at 125 MHz, driven over
+JTAG.
+
+| Test | Result |
 |---|---|
-| Regression | 117 Verilator / cocotb targets, 731 tests, all passing (16 of them `expect_fail`) |
-| Root Complex to Endpoint | Simulated in one netlist, joined at the PIPE (`tb/fullstack/`) and at the Data Link Layer (`tb/rc_ep/`) |
-| Independent link partner | An upstream port written from the PCIe specification and sharing no code with the design (`tb/lr1/`) trains the Root Complex to L0, completes flow-control initialization and enumeration, and checks everything the Root Complex transmits. It also injects link errors (bad LCRC, out-of-sequence, duplicate and END-less TLPs, Naks, lost and corrupt Acks, receive errors, Recovery), which the Root Complex handles as the specification requires except where a known defect is recorded. The defects it found are fixed: in the Data Link Layer, Reserved fields, flow-control initialization, infinite credit, the receive demultiplexer and the retry buffer; in the logical PHY, the scrambling of a training set after a SKP Ordered Set, SKP scheduling during training, and packets sent inside a training sequence or Recovery. One row still reproduces a known defect |
-| Transceiver path | Through PG239 and the GTH in the Vivado simulator (`tb/gth/`), the link trains to L0 and completes flow-control initialization with the serial pins looped back, and against AMD's PCIe Endpoint IP (PG213), which the Root Complex also enumerates |
-| Timing | Board design closes at 125 MHz on `xczu9eg-ffvb1156-2-e`, worst setup slack +1.203 ns |
-| Area | 33,430 LUTs and 39,180 flip-flops for the board design, debug cores included |
-| Hardware | Not yet run on a board |
+| Bring-up | Both ends reach L0, flow-control initialization completes, and the Root Complex enumerates the Endpoint (Vendor and Device ID `1234:00FF`) |
+| Repeated reset | 100 of 100 resets clean, with identical event times |
+| Forced Recovery | 11,753 Recovery entries at each end, 0 Symbol errors, no link-down |
+
+The fabric link has no transceiver, no elastic buffer and a single clock, and its receiver detection
+always succeeds. It shows that the two stacks work against each other in hardware. It does not
+exercise the serial link.
+
+**Transceiver, ZCU102.** AMD's IBERT core ran PRBS-7 at 2.5 Gb/s in near-end PMA loopback. This tests
+the transceiver without this repository's RTL, and the signal does not leave the chip.
+
+| Test | Result |
+|---|---|
+| Four lanes, 60 s each | 0 errors in about 1.5 × 10¹¹ bits per lane |
+| The lane used by the board design, one hour | 0 errors in 9.0 × 10¹² bits |
+
+**Not yet run on hardware:** the Root Complex through the GTH, and any external PCIe device.
+
+### Simulation
+
+| Setup | Bench | Result |
+|---|---|---|
+| Root Complex to Endpoint | `tb/fullstack/`, `tb/rc_ep/` | Joined at the PIPE and at the Data Link Layer |
+| Fabric-link board top | `tb/fl/` | The board design itself, with stand-ins for the debug cores |
+| Independent link partner | `tb/lr1/` | Trains to L0, initializes flow control and enumerates |
+| Through PG239 and the GTH | `tb/gth/` | Trains to L0 and initializes flow control with the serial pins looped back; also enumerates AMD's PCIe Endpoint IP (PG213) |
+
+The **independent link partner** is an upstream port written from the PCIe specification. It shares no
+code with the design and checks everything the Root Complex transmits.
+
+- **Errors it injects:** bad LCRC; out-of-sequence, duplicate and END-less TLPs; Naks; lost and
+  corrupt Acks; receive errors; entries to Recovery.
+- **Defects it found, now fixed:** Reserved fields, flow-control initialization, infinite credit, the
+  receive demultiplexer and the retry buffer in the Data Link Layer; scrambling after a SKP Ordered
+  Set, SKP scheduling, and packets sent during training or Recovery in the logical PHY.
+- **Still open:** one test reproduces a known defect in the handling of receive errors.
+
+### Timing and area
+
+Both board designs are placed and routed for `xczu9eg-ffvb1156-2-e` and meet timing at 125 MHz.
+Debug cores are included.
+
+| Design | Setup slack | Hold slack | LUTs | Flip-flops | Block RAMs |
+|---|---|---|---|---|---|
+| Root Complex with GTH, `pcie_rc_gth_zcu102` | +1.377 ns | +0.010 ns | 33,940 | 40,023 | 32 |
+| Fabric link, `pcie_fl_zcu102` | +1.154 ns | +0.010 ns | 43,861 | 53,013 | 44 |
 
 ## Repository layout
 
+**Design**
+
 | Path | Contents |
 |---|---|
-| `src/rc/` | Root Complex: enumeration engine, host interfaces, and the tops `pcie_rc_top` (stack ending on a PIPE interface) and `pcie_rc_gth_top` (the same on the PG239 PHY IP) |
+| `src/rc/` | Root Complex: enumeration engine, host interfaces, and the tops `pcie_rc_top` (ends on PIPE) and `pcie_rc_gth_top` (adds the PG239 IP) |
 | `src/pcie_endpoint/` | Endpoint top, `pcie_endpoint_top` |
-| `src/pcie_cfg/` | Configuration space; register block generated by PeakRDL-regblock from `pcie_config.rdl` (`update_rdl.sh`), with hand edits that regeneration overwrites |
 | `src/tlp/` | Transaction Layer for VC0, `tlp_layer` |
 | `src/dllp/`, `src/crc/` | Data Link Layer for VC0, `pcie_datalink_layer`, and its CRC generators |
 | `src/ltssm/` | Link Training and Status State Machine, `pcie_ltssm_downstream` |
-| `src/pcie_phy_core/`, `src/scrambler/` | Logical Physical Layer, Gen1 scrambler, 8b/10b encoder and decoder |
-| `src/packages/` | Shared packages |
+| `src/pcie_phy_core/`, `src/scrambler/` | Logical PHY, Gen1 scrambler, 8b/10b encoder and decoder |
+| `src/pcie_cfg/` | Configuration space, generated from `pcie_config.rdl` by `update_rdl.sh`, then edited by hand. Regenerating overwrites the edits |
+| `src/packages/`, `src/bram/`, `src/converters/` | Shared packages, memories and converters |
 | `src/async_fifo/`, `src/verilog-axis/`, `src/verilog-pcie/` | Git submodules |
-| `fpga/zcu102/` | Board top `pcie_rc_gth_zcu102` with ILA and VIO debug cores, constraints, and Tcl procedures that create the PG239 IP and the debug cores. No generated IP is committed. |
-| `tb/` | Benches: per-module and per-layer (`tb/tlp/`, `tb/dllp/`, `tb/ltssm/`, `tb/phy_*`, ...), Root Complex (`tb/rc/`), Endpoint (`tb/endpoint/`), both together (`tb/rc_ep/`, `tb/fullstack/`), the Root Complex against an independent link partner (`tb/lr1/`), and transceiver-level (`tb/gth/`) |
+
+**Board, verification and tools**
+
+| Path | Contents |
+|---|---|
+| `fpga/zcu102/` | Board tops `pcie_rc_gth_zcu102` and `pcie_fl_zcu102`, constraints, and Tcl procedures that create the IP. No generated IP is committed |
+| `tb/tlp/`, `tb/dllp/`, `tb/ltssm/`, `tb/phy_*/`, ... | Module and layer benches |
+| `tb/rc/`, `tb/endpoint/` | Root Complex and Endpoint benches |
+| `tb/rc_ep/`, `tb/fullstack/`, `tb/fl/` | Root Complex and Endpoint together; `tb/fl/` runs the fabric-link board top |
+| `tb/lr1/` | Root Complex against the independent link partner |
+| `tb/gth/` | Transceiver-level benches for the Vivado simulator |
 | `lint/` | Verilator waiver file and its checker |
 | `synth/` | Vivado out-of-context synthesis and place-and-route flows |
 
@@ -87,7 +152,7 @@ and decoder below the Data Link Layer.
 - Python 3.12 with the packages pinned in `requirements.txt` (FuseSoC 2.4.6, edalize 0.6.8,
   cocotb 1.9.2, among others)
 - Verilator 5.050
-- Vivado 2023.2, for synthesis, the board files and the `tb/gth/` benches
+- Vivado 2023.2, for synthesis, the board designs and the `tb/gth/` benches
 
 ### Run a bench
 
@@ -97,20 +162,25 @@ pip install -r requirements.txt
 fusesoc --cores-root . run --target verilate_tlp_parser fusesoc:pcie:tb_tlp:1.0.0
 ```
 
-Target and core names are in the `.core` files under `src/` and `tb/`. Most bench targets are
-named `verilate_*`.
+To run the fabric-link board design in simulation:
+
+```bash
+fusesoc --cores-root . run --target verilate_fl fusesoc:pcie:tb_fl:1.0.0
+```
+
+Target and core names are in the `.core` files under `src/` and `tb/`. Most bench targets are named
+`verilate_*`.
 
 ### Read the result
 
-- **Do not rely on the exit status.** `fusesoc run` returns 0 when the simulation ends, whatever
-  the tests did. Read cocotb's summary line, `TESTS=<n> PASS=<n> FAIL=<n> SKIP=<n>`, or
-  `results.xml` in `build/<core>/<target>/`.
-- A run that prints no summary line has no result.
-- A test declared with `expect_fail=True` documents behaviour the design is known to lack. It
-  counts as passed while that behaviour is absent.
-- FuseSoC keeps a bench target's work root between runs. `fusesoc run --clean` empties it first.
-- FuseSoC reads a `fusesoc.conf` in the current directory. One copied from another checkout can
-  point at that checkout's cores.
+- **Do not rely on the exit status.** `fusesoc run` returns 0 when the simulation ends, whatever the
+  tests did. Read cocotb's summary line, `TESTS=<n> PASS=<n> FAIL=<n> SKIP=<n>`, or `results.xml` in
+  `build/<core>/<target>/`. A run that prints no summary line has no result.
+- **`expect_fail=True`** marks a test of behaviour the design is known to lack. It counts as passed
+  while that behaviour is absent.
+- **Stale files.** FuseSoC keeps a target's work root between runs; `fusesoc run --clean` empties it
+  first. FuseSoC also reads a `fusesoc.conf` in the current directory, and one copied from another
+  checkout can point at that checkout's cores.
 
 ### Lint
 
@@ -119,27 +189,34 @@ fusesoc --cores-root . run --build --target=lint ::rc_top_core
 ```
 
 This elaborates `pcie_rc_top` with Verilator in lint-only mode, using `lint/waiver.vlt`. Pass
-`--build`: in lint-only mode there is nothing to run, so a bare `run` fails after a clean lint.
+`--build`: lint-only mode has nothing to run, so a bare `run` fails after a clean lint.
 
 ### Synthesis
 
-The drivers in `synth/` run Vivado out-of-context flows; the header of each driver gives its
-usage. For the board, `fpga/zcu102/ip_pg239.tcl` and `ip_debug.tcl` define Tcl procedures that
-create the PG239 IP and the debug cores in a Vivado 2023.2 project for `xczu9eg-ffvb1156-2-e`.
+The drivers in `synth/` run Vivado out-of-context flows; the header of each gives its usage. For the
+board designs, these files in `fpga/zcu102/` define Tcl procedures that create the IP in a Vivado
+2023.2 project for `xczu9eg-ffvb1156-2-e`:
+
+| File | Creates |
+|---|---|
+| `ip_pg239.tcl` | The PG239 PHY IP |
+| `ip_debug.tcl` | The debug cores of `pcie_rc_gth_zcu102` |
+| `ip_debug_fl.tcl` | The debug cores of `pcie_fl_zcu102` |
 
 ## Limitations
 
 - Gen1 (2.5 GT/s) only, one lane on the board, Virtual Channel 0 only.
-- Not yet validated on hardware.
-- The Endpoint has no board top, and its configuration space writes 0 for every Type 0
-  Configuration Write.
-- In `pcie_rc_top`, enumeration behind a bridge needs `bar_enable_i` low, and the host interface
-  then never receives the requester socket.
-- Some known deviations from the specification are kept visible as `expect_fail` tests.
+- On hardware, the Root Complex has run only against this repository's Endpoint, over the fabric link.
+- The Endpoint has no board design that connects it to a transceiver.
+- The Endpoint's configuration space writes 0 for every Type 0 Configuration Write.
+- In `pcie_rc_top`, enumeration behind a bridge needs `bar_enable_i` low, and the host interface then
+  never receives the requester socket.
+- Known deviations from the specification are kept visible as `expect_fail` tests.
 
 ## Roadmap
 
-1. Hardware bring-up on the ZCU102: link training at Gen1, then enumeration of an NVMe SSD.
+1. Root Complex through the GTH on the ZCU102: link training with an external device, then enumeration
+   of an NVMe SSD.
 2. Four lanes.
 3. Gen2, then Gen3.
 
