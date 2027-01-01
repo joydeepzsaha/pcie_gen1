@@ -10,7 +10,7 @@ repository.
 | **Simulation** | 119 Verilator / cocotb targets, 737 tests | 0 failed; 16 are `expect_fail` tests that record known gaps |
 | **Hardware, fabric link** | Root Complex and Endpoint joined inside the FPGA on a ZCU102, 125 MHz | Trains to L0, initializes flow control and enumerates; 100 of 100 resets clean |
 | **Hardware, transceiver only** | AMD IBERT test of the GTH lane at 2.5 Gb/s, without this repository's RTL | 0 errors in 9.0 × 10¹² bits |
-| **Hardware, Root Complex through the GTH** | | Not yet run |
+| **Hardware, Root Complex through the GTH** | Test build on a ZCU102 in near-end PMA loopback at 2.5 GT/s, with receiver detect answered by test logic and electrical-idle detection off | The Root Complex trains with itself to L0 and initializes flow control; 21 of 21 resets clean |
 | **Hardware, external PCIe device** | | Not yet run |
 
 Developed at the Silicon Systems Research Lab, University of Washington.
@@ -83,7 +83,28 @@ the transceiver without this repository's RTL, and the signal does not leave the
 | Four lanes, 60 s each | 0 errors in about 1.5 × 10¹¹ bits per lane |
 | The lane used by the board design, one hour | 0 errors in 9.0 × 10¹² bits |
 
-**Not yet run on hardware:** the Root Complex through the GTH, and any external PCIe device.
+**Root Complex through the GTH, ZCU102.** The Root Complex ran through the PG239 IP and the GTH at
+2.5 GT/s in near-end PMA loopback, so it received its own transmit signal inside the transceiver.
+
+This was a test build, not the board design in this repository. Apart from the loopback itself and the
+source of the reference clock, two things were changed for it:
+
+- **Receiver detect was answered by test logic.** With nothing attached, the transceiver reported no
+  receiver on every attempt.
+- **Electrical-idle detection was off.** With it on, the receiver reported electrical idle throughout
+  and training stopped in Polling.
+
+| Test | Result |
+|---|---|
+| Training | Reaches L0, and flow-control initialization completes |
+| Hold | 38 min 48 s in L0 with no LTSSM state change, no loss of symbol lock and no receive error reported by the PHY |
+| Repeated reset | 21 of 21 resets clean |
+
+It shows that the logical PHY, the LTSSM and flow-control initialization work through a real
+transceiver. It does not exercise the FPGA's serial pins, a link partner, real receiver detection or
+electrical idle, and no TLP was sent.
+
+**Not yet run on hardware:** any external PCIe device.
 
 ### Simulation
 
@@ -206,7 +227,9 @@ board designs, these files in `fpga/zcu102/` define Tcl procedures that create t
 ## Limitations
 
 - Gen1 (2.5 GT/s) only, one lane on the board, Virtual Channel 0 only.
-- On hardware, the Root Complex has run only against this repository's Endpoint, over the fabric link.
+- On hardware, the Root Complex has run only against this repository's Endpoint, over the fabric link,
+  and against itself, in near-end PMA loopback. It has not run with an external device.
+- Receiver detection of a real link partner, and electrical idle, have not been tested on hardware.
 - The Endpoint has no board design that connects it to a transceiver.
 - The Endpoint's configuration space writes 0 for every Type 0 Configuration Write.
 - In `pcie_rc_top`, enumeration behind a bridge needs `bar_enable_i` low, and the host interface then
@@ -215,8 +238,8 @@ board designs, these files in `fpga/zcu102/` define Tcl procedures that create t
 
 ## Roadmap
 
-1. Root Complex through the GTH on the ZCU102: link training with an external device, then enumeration
-   of an NVMe SSD.
+1. An external device on the ZCU102, through the GTH and its serial pins: link training with receiver
+   detection and electrical-idle detection in use, then enumeration of an NVMe SSD.
 2. Four lanes.
 3. Gen2, then Gen3.
 
